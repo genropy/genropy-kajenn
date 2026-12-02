@@ -1,11 +1,10 @@
 # Copyright 2026 Softwell S.r.l.
 # Licensed under the Apache License, Version 2.0
 
-"""The authentication route of GnrAppWrapperMixin, end to end on test_invoice_pg.
+"""The credential verification of GnrAppAuthApplication, end to end on test_invoice_pg.
 
-Each test mounts a GnrAppWrapperApplication on a real kajenn server,
-configures a channel whose ``authentication_route`` is the wrapper's
-``authenticate`` route, and sends a request carrying ``Authorization: Bearer``
+Each test mounts a GnrAppAuthApplication as the ``_auth`` application of a real
+kajenn server, and sends a request carrying ``Authorization: Bearer``
 to a route that returns what the handler sees of its avatar. Tokens and the
 user are created through ``adm.api_token`` / ``adm.user`` and deleted after.
 """
@@ -29,24 +28,23 @@ from genro_routes import route
 
 from kajenn import RoutedApplication
 from kajenn.config.templates import CONFIGURATION_TEMPLATES
-from genropy_kajenn.gnrapp_wrapper import GnrAppWrapperApplication
+from genropy_kajenn.gnrapp_wrapper import GnrAppAuthApplication
 
 
 class Echo(RoutedApplication):
     @route()
     def avatar(self, _request=None):
         avatar = _request.avatar()
-        return {"identity": avatar.identity, "tags": sorted(avatar.tags),
+        return {"identity": avatar.identity, "group": avatar.group, "tags": sorted(avatar.tags),
                 "data": avatar.data.as_dict(recursive=True)}
 
 
 class Recipe(CONFIGURATION_TEMPLATES["default"]):
     def applications_section(self, cfg):
         apps = cfg.applications()
-        apps.application(code="proxy", app_class=GnrAppWrapperApplication,
+        apps.application(code="_auth", app_class=GnrAppAuthApplication,
                          instance="test_invoice_pg")
         apps.application(code="echo", app_class=Echo)
-        cfg.channels().channel(name="api", authentication_route="/proxy/authenticate")
 '''
 
 
@@ -100,6 +98,7 @@ class Rows:
         self.users = []
         self.tokens = []
         self.tags = []
+        self.groups = []
 
     def tag(self, code):
         """The tag ``code``, created when the database does not have it (a fresh one has none)."""
@@ -112,6 +111,13 @@ class Rows:
         self.tags.append(record["id"])
         return record["id"]
 
+    def group(self, code):
+        table = self.db.table("adm.group")
+        table.insert(table.newrecord(code=code, description=code))
+        self.db.commit()
+        self.groups.append(code)
+        return code
+
     def user(self, username, tags=()):
         table = self.db.table("adm.user")
         record = table.newrecord(username=username, status="conf", firstname="Kj", lastname="Test")
@@ -122,9 +128,10 @@ class Rows:
         self.users.append(record["id"])
         return record["id"]
 
-    def token(self, description=None, user_id=None, tags=(), expires_ts=None):
+    def token(self, description=None, user_id=None, tags=(), expires_ts=None, group_code=None):
         table = self.db.table("adm.api_token")
-        record = table.newrecord(description=description, user_id=user_id, expires_ts=expires_ts)
+        record = table.newrecord(description=description, user_id=user_id, expires_ts=expires_ts,
+                                 group_code=group_code)
         table.insert(record)
         for code in tags:
             self.db.table("adm.api_token_tag").insert(dict(api_token_id=record["id"], tag_id=self.tag(code)))
@@ -141,6 +148,8 @@ class Rows:
         for table, pkeys in (("adm.api_token", self.tokens), ("adm.user", self.users), ("adm.htag", self.tags)):
             if pkeys:
                 self.db.table(table).deleteSelection(where="$id IN :pkeys", pkeys=pkeys)
+        if self.groups:
+            self.db.table("adm.group").deleteSelection(where="$code IN :pkeys", pkeys=self.groups)
         self.db.commit()
         self.db.closeConnection()
 
@@ -148,7 +157,7 @@ class Rows:
 @pytest.fixture
 async def live(tmp_path):
     async with running(tmp_path) as server:
-        rows = Rows(server.applications["proxy"].gnr_app.db)
+        rows = Rows(server.applications["_auth"].gnr_app.db)
         try:
             yield server, rows
         finally:
@@ -164,6 +173,16 @@ async def test_a_group_token_authenticates_as_its_description(live):
     avatar = await avatar_of(server, value)
     assert avatar["identity"] == "ci-client"
     assert avatar["tags"] == ["user"]
+
+
+async def test_a_token_authenticates_in_the_group_of_its_group_code(live):
+    # wf:contract: the avatar's group is the token's group_code, and None for a
+    # wf:contract: token with no group_code
+    server, rows = live
+    _, grouped = rows.token(description="grouped", group_code=rows.group("kjtest_grp"))
+    _, plain = rows.token(description="plain")
+    assert (await avatar_of(server, grouped))["group"] == "kjtest_grp"
+    assert (await avatar_of(server, plain))["group"] is None
 
 
 async def test_a_group_token_without_description_authenticates_as_unknown_with_its_hint(live):
@@ -234,9 +253,9 @@ async def test_the_route_reports_the_tokens_expiry_as_valid_until(live):
                                        expires_ts=datetime.now(timezone.utc) + timedelta(days=1))
     _, lasting = rows.token(description="lasting")
     expires_ts = rows.read_token(expiring_id)["expires_ts"]
-    answer = await server.kbus_call("/proxy/authenticate", {"credential": f"Bearer {expiring}", "channel": "api"})
+    answer = await server.kbus_call("/_auth/authenticate", {"credential": f"Bearer {expiring}", "channel": "api"})
     assert answer["valid_until"] == expires_ts.timestamp()
-    answer = await server.kbus_call("/proxy/authenticate", {"credential": f"Bearer {lasting}", "channel": "api"})
+    answer = await server.kbus_call("/_auth/authenticate", {"credential": f"Bearer {lasting}", "channel": "api"})
     assert answer["valid_until"] is None
 
 
@@ -255,7 +274,7 @@ async def test_an_invalid_or_expired_token_is_a_401_to_the_client(live):
 async def test_the_route_refuses_an_http_caller(live):
     # wf:contract: a plain HTTP request to the authenticate route gets 403
     server, _ = live
-    status, _, _ = await call(server, "/proxy/authenticate", method="POST")
+    status, _, _ = await call(server, "/_auth/authenticate", method="POST")
     assert status == 403
 
 
