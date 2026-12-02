@@ -23,6 +23,10 @@ already has in its own constructor::
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
             self.route.add_branches({"name": "api", "instance": InvoiceApi(self)})
+
+``GnrAppAuthApplication`` is the authentication application of kajenn
+(``_auth``) on a genropy instance: it also accepts the ``Bearer`` tokens of the
+table ``adm.api_token``.
 """
 
 from __future__ import annotations
@@ -30,14 +34,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from genro_routes import route
-
-from kajenn import HTTPForbidden, HTTPUnauthorized
+from kajenn import AuthApplicationBase, HTTPUnauthorized
+from kajenn.auth_app.auth_store import TOKEN_PREFIX
 from kajenn.routed_application import RoutedApplication
 
 log = logging.getLogger("genropy_kajenn.gnrapp_wrapper")
 
-__all__ = ["GnrAppWrapperApplication", "GnrAppWrapperMixin"]
+__all__ = ["GnrAppAuthApplication", "GnrAppWrapperApplication", "GnrAppWrapperMixin"]
 
 
 class GnrAppWrapperMixin:
@@ -85,48 +88,6 @@ class GnrAppWrapperMixin:
         if db is not None:
             db.closeConnection()
 
-    @route(media_type="application/json", openapi_method="post")
-    def authenticate(
-        self, credential: str = "", channel: str = "", _request=None
-    ) -> dict[str, Any]:
-        """Verify a ``Bearer`` credential against ``adm.api_token``.
-
-        The ``authentication_route`` of a channel: kajenn sends the whole
-        ``Authorization`` value as ``credential``; the scheme is matched
-        case-insensitively, as kajenn's own route does. Answers kajenn's contract
-        ``{identity, tags, data, valid_until}``; ``data`` is the
-        ``validate_token`` result without ``user``, ``auth_tags`` and
-        ``user_record`` (``avatar.data`` travels with every bus call), the
-        ``<pkg>_`` keys passed through unchanged. An unknown, inactive or
-        expired token, or a scheme other than ``Bearer``, raises
-        ``HTTPUnauthorized``. Reachable through the bus only: an HTTP caller
-        gets 403.
-
-        FIXED: the answer's shape (kajenn's contract). PROVISIONAL: the
-        identity of a group token (its description, else ``unknown`` plus its
-        hint) until genropy makes the description mandatory and unique.
-        """
-        if _request is None or not _request.scope.get("kajenn.kbus"):
-            raise HTTPForbidden("this route serves the KajennBus only")
-        scheme, _, token = credential.partition(" ")
-        if scheme.lower() != "bearer" or not token:
-            raise HTTPUnauthorized("Bearer credential required")
-        db = self._gnr_app.db
-        tokens = db.table("adm.api_token")
-        info = tokens.validate_token(token)
-        db.commit()
-        if info is None:
-            raise HTTPUnauthorized("invalid or expired token")
-        record = tokens.record(pkey=info["token_id"]).output("dict")
-        expires_ts = record["expires_ts"]
-        identity = info.get("user") or info["description"] or f"unknown{record['token_hint'].strip()}"
-        return {
-            "identity": identity,
-            "tags": [tag for tag in (info["auth_tags"] or "").split(",") if tag],
-            "data": {key: value for key, value in info.items() if key not in ("user", "auth_tags", "user_record")},
-            "valid_until": expires_ts.timestamp() if expires_ts else None,
-        }
-
     def on_shutdown(self) -> None:
         """Release the GnrApp on server stop, then the base."""
         db = getattr(self._gnr_app, "db", None)
@@ -142,3 +103,55 @@ class GnrAppWrapperApplication(GnrAppWrapperMixin, RoutedApplication):
     owns the routing, the faces and ``_meta``. Subclass it with the routes that
     use ``self.gnr_app``, and mount the subclass with an ``instance``.
     """
+
+
+class GnrAppAuthApplication(GnrAppWrapperMixin, AuthApplicationBase):
+    """The ``_auth`` application of kajenn, with the tokens of ``adm.api_token``.
+
+    Mount it with the code ``_auth`` and an ``instance``. It verifies a
+    ``Bearer`` token that does not start with ``gak_`` against the table
+    ``adm.api_token`` of the instance. ``AuthApplicationBase`` verifies every
+    other credential: a ``gak_`` token and a ``Basic`` header on its own store.
+
+    MRO: the mixin owns the GnrApp, ``route_cleanup`` and ``on_shutdown``; the
+    base owns the store, the routes of ``/_auth`` and the login methods.
+    """
+
+    def verify_credential(self, credential: str) -> dict[str, Any]:
+        """Verify an ``Authorization`` value; ``adm.api_token`` for its ``Bearer`` tokens.
+
+        kajenn sends the whole ``Authorization`` value; the scheme is matched
+        case-insensitively. A ``Bearer`` token without the ``gak_`` prefix goes
+        to ``validate_token`` of ``adm.api_token``, then a commit records
+        ``last_used_ts``. The answer is kajenn's contract
+        ``{identity, group, tags, data, valid_until}``. ``data`` is the
+        ``validate_token`` result without ``user``, ``auth_tags`` and
+        ``user_record`` (``avatar.data`` travels with every bus call), the
+        ``<pkg>_`` keys passed through unchanged. An unknown, inactive or
+        expired token raises ``HTTPUnauthorized``. Any other credential goes
+        to ``AuthApplicationBase.verify_credential``.
+
+        FIXED: the answer's shape (kajenn's contract); ``group`` is the
+        ``group_code`` of the ``validate_token`` result. PROVISIONAL: the
+        identity of a group token (its description, else ``unknown`` plus its
+        hint) until genropy makes the description mandatory and unique.
+        """
+        scheme, _, token = credential.partition(" ")
+        if scheme.lower() != "bearer" or not token or token.startswith(TOKEN_PREFIX):
+            return super().verify_credential(credential)
+        db = self.gnr_app.db
+        tokens = db.table("adm.api_token")
+        info = tokens.validate_token(token)
+        db.commit()
+        if info is None:
+            raise HTTPUnauthorized("invalid or expired token")
+        record = tokens.record(pkey=info["token_id"]).output("dict")
+        expires_ts = record["expires_ts"]
+        identity = info.get("user") or info["description"] or f"unknown{record['token_hint'].strip()}"
+        return {
+            "identity": identity,
+            "group": info["group_code"],
+            "tags": [tag for tag in (info["auth_tags"] or "").split(",") if tag],
+            "data": {key: value for key, value in info.items() if key not in ("user", "auth_tags", "user_record")},
+            "valid_until": expires_ts.timestamp() if expires_ts else None,
+        }
