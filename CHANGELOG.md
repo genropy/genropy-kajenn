@@ -5,6 +5,21 @@ All notable changes to genropy-kajenn are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Releases before 0.6.0 are listed
 on [GitHub Releases](https://github.com/genropy/genropy-kajenn/releases).
 
+## [0.10.0] - 2026-12-13
+
+### Breaking
+
+- Requires Kajenn 0.10.0 or later. Sites using `adm.api_token` must mount
+  `GnrAppAuthApplication` as `_auth` with the GenroPy instance that verifies
+  tokens. Remove the old channel authentication route. One instance
+  authenticates each server.
+
+### Fixed
+
+- Bearer tokens from `adm.api_token` now reach Kajenn's authentication
+  application and preserve the validated group on the avatar. Kajenn
+  continues to verify its own credentials (#28, #29).
+
 ## [0.7.0] - 2026-11-13
 
 ### Added
