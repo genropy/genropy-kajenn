@@ -75,8 +75,9 @@ an MCP face on ``/customers/_meta/mcp``: a route declaring the channel ``mcp`` i
 a tool there, named ``api.customers``, and a route that declares no channel
 answers on ``api`` only. The OpenAPI document is ``/customers/_meta/api/schema_json``.
 
-The mixin also carries ``authenticate``, the ``authentication_route`` of a kajenn
-channel over the instance's ``adm.api_token``: see :doc:`configuration`.
+``GnrAppAuthApplication`` composes the same mixin with kajenn's
+``AuthApplicationBase``: mounted with the code ``_auth``, it verifies the
+``Bearer`` tokens of the instance's ``adm.api_token``. See :doc:`configuration`.
 
 In place: replace site paths one at a time
 ------------------------------------------

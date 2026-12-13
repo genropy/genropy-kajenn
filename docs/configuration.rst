@@ -168,28 +168,38 @@ documentation lists the keys.
    profiles. It is opt-in for that reason — development and lab only. Before
    production the sysop surface must be gated.
 
-Channel authentication over ``adm.api_token``
----------------------------------------------
+Authentication over ``adm.api_token``
+-------------------------------------
 
-``GnrAppWrapperMixin`` carries an ``authenticate`` route that verifies a kajenn
-channel's ``Bearer`` credential against the instance's ``adm.api_token`` table.
-Mount a ``GnrAppWrapperApplication`` on the instance and name the route as the channel's
-``authentication_route``:
+In kajenn 0.10 the application mounted with the code ``_auth`` verifies every
+credential. ``GnrAppAuthApplication`` is that application on a genropy
+instance: it is kajenn's ``AuthApplicationBase`` with a ``GnrApp``, and it also
+verifies a ``Bearer`` credential against the instance's ``adm.api_token``
+table. Mount it with the code ``_auth`` and the instance:
 
 .. code-block:: python
 
-   apps = cfg.applications()
-   apps.application(code="gnrapp", app_class=GnrAppWrapperApplication,
-                    instance="mysite")
-   cfg.channels().channel(name="api", authentication_route="/gnrapp/authenticate")
+   from genropy_kajenn.gnrapp_wrapper import GnrAppAuthApplication
 
-kajenn calls the route over its bus with the whole ``Authorization`` value; a
-plain HTTP request to the route gets 403. The route accepts only the ``Bearer``
-scheme, passes the token to ``validate_token``, commits (so ``last_used_ts`` is
-recorded), and answers kajenn's contract:
+   apps = cfg.applications()
+   apps.application(code="_auth", app_class=GnrAppAuthApplication,
+                    instance="mysite")
+
+The words of the ``_auth`` grammar of kajenn (``store``, ``login``, ``oidc``,
+``self_registration``) and the ``cache_ttl`` attribute stay available on the
+element. A server has one ``_auth`` application, so one instance authenticates.
+
+kajenn calls ``/_auth/authenticate`` over its bus with the whole
+``Authorization`` value; a plain HTTP request to that route gets 403. A
+``Bearer`` token that starts with ``gak_`` and a ``Basic`` header are verified
+by kajenn on its own store. Any other ``Bearer`` token is passed to
+``validate_token``; a commit follows (so ``last_used_ts`` is recorded), and the
+answer is kajenn's contract:
 
 * ``identity`` — the token's user, else its description, else ``unknown`` plus
   its hint;
+* ``group`` — the ``group_code`` of the validation: the group of the token, or
+  of its user for a user token; ``None`` without one;
 * ``tags`` — the comma-separated ``auth_tags`` of the validation, as a list;
 * ``data`` — the ``validate_token`` result without ``user``, ``auth_tags`` and
   ``user_record``, values unchanged (``token_id``, ``group_code``,
@@ -200,7 +210,7 @@ recorded), and answers kajenn's contract:
 * ``valid_until`` — the token's ``expires_ts`` as a POSIX timestamp, or ``None``.
 
 The scheme is matched case-insensitively (``Bearer``, ``bearer``). An unknown,
-inactive or expired token, or another scheme, is a 401 to the client.
+inactive or expired token is a 401 to the client.
 
 When a config file earns its place
 ----------------------------------

@@ -24,8 +24,9 @@ genropy-asgi `29008fa`, without history, the way kajenn was born from genro-asgi
 
 - **Naming**: package `genropy-kajenn` (PyPI, hyphen) · import `genropy_kajenn` (underscore).
 - Depends on `kajenn` and `kajenn-orchestra` as libraries. What `src/` imports from them:
-  - `kajenn`: `AsgiServer`, `HTTPForbidden`, `HTTPUnauthorized`; from submodules
-    `AsgiConfigBuilder` (`kajenn.config`), `RoutedApplication` (`kajenn.routed_application`).
+  - `kajenn`: `AsgiServer`, `AuthApplicationBase`, `HTTPUnauthorized`; from submodules
+    `AsgiConfigBuilder` (`kajenn.config`), `RoutedApplication` (`kajenn.routed_application`),
+    `TOKEN_PREFIX` (`kajenn.auth_app.auth_store`).
   - `kajenn_orchestra`: `ConfigurationProfilesApplication`, `RegisterRegistry`, `PageRow`;
     from submodules `SpaCommander`, `SpaWorker` (`kajenn_orchestra.orchestration`),
     `CommanderEnvelopeHandler` (`.orchestration.envelope_handler`), `RequestSlot`
@@ -69,6 +70,8 @@ genropy-asgi `29008fa`, without history, the way kajenn was born from genro-asgi
   The daemon override engages ONLY with `GNR_DAEMON_PROVIDER=genropy-kajenn` (genropy #1070).
 - **GnrApp wrapper** (`GnrAppWrapperApplication`, `gnrapp_wrapper/`): a separate, smaller
   thing — the legacy db inside a kajenn `RoutedApplication`; unrelated to the SPA pool.
+  `GnrAppAuthApplication` is the same mixin on kajenn's `AuthApplicationBase`: mounted as
+  `_auth`, it verifies the `Bearer` tokens of `adm.api_token` in `verify_credential` (#28).
 
 ### Cemented decisions — DO NOT reopen
 
